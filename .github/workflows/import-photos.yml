@@ -1,0 +1,58 @@
+name: Import product photos
+on:
+  push:
+    branches: [main]
+    paths: ['_incoming/READY.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and extract image archives
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, zipfile, shutil
+          incoming=Path('_incoming')
+          plan=json.loads((incoming/'READY.json').read_text())
+          manifest={}
+          for group, spec in sorted(plan.items()):
+              assert group in {'Vetroviki','Nakladki','SIM','WIND'}
+              folder=Path(group)
+              folder.mkdir(exist_ok=True)
+              archive=Path('/tmp')/(group+'.zip')
+              with archive.open('wb') as out:
+                  for part in spec['parts']:
+                      assert Path(part).name==part
+                      out.write((incoming/part).read_bytes())
+              assert hashlib.sha256(archive.read_bytes()).hexdigest()==spec['sha256']
+              photos={}
+              with zipfile.ZipFile(archive) as z:
+                  assert len(z.infolist())==spec['count']
+                  for item in z.infolist():
+                      name=item.filename
+                      assert Path(name).name==name and name.lower().endswith('.jpg')
+                      assert name not in photos
+                      data=z.read(item)
+                      assert data[:2]==b'\xff\xd8'
+                      (folder/name).write_bytes(data)
+                      photos[name]={'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data)}
+              manifest[group]=photos
+          assert sum(map(len,manifest.values()))==1432
+          Path('photos-manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n')
+          shutil.rmtree(incoming)
+          print('Verified and extracted 1432 JPEG images')
+          PY
+      - name: Publish photos in repository
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Vetroviki Nakladki SIM WIND photos-manifest.json
+          git add -u _incoming
+          git commit -m 'Publish 1432 Autotuning product photos for Drom'
+          git push origin HEAD:main
